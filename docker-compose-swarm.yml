@@ -1,0 +1,99 @@
+version: "3.8"
+
+services:
+  # --- QUESTION 17: REVERSE PROXY (TRAEFIK) ---
+  traefik:
+    image: traefik:v2.10
+    command:
+      - "--providers.docker.swarm=true"      # Détection automatique des services Swarm
+      - "--entrypoints.web.address=:80"      # Écoute sur le port 80
+    ports:
+      - "80:80"                              # Point d'entrée unique pour l'application
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - travelo-net
+    deploy:
+      placement:
+        constraints:
+          - node.role == manager             # Traefik doit lire l'API Docker sur le Manager
+
+  # --- QUESTIONS 13, 14, 15, 16: BASE DE DONNÉES ---
+  mysql:
+    image: mysql:8.0
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: travelo_db
+    volumes:
+      - mysql_data:/var/lib/mysql
+    networks:
+      - travelo-net
+    deploy:
+      mode: replicated
+      replicas: 1                            # 1 seul réplica pour l'intégrité des données
+      restart_policy:                        # QUESTION 16: Restart Policy
+        condition: on-failure
+        delay: 5s
+      resources:                             # QUESTION 15: Limites de ressources
+        limits:
+          cpus: '0.50'
+          memory: 512M
+        reservations:
+          cpus: '0.25'
+          memory: 256M
+
+  # --- QUESTIONS 13, 14, 15, 16, 17: BACKEND ---
+  backend:
+    image: localhost:5000/travelo-backend:2.0 # QUESTION 11/12: Registre privé
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/travelo_db?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+      SPRING_DATASOURCE_USERNAME: root
+      SPRING_DATASOURCE_PASSWORD: root
+    networks:
+      - travelo-net
+    deploy:
+      mode: replicated
+      replicas: 2                            # QUESTION 14: Haute disponibilité
+      restart_policy:
+        condition: on-failure
+      resources:
+        limits:
+          cpus: '0.50'
+          memory: 512M
+        reservations:
+          cpus: '0.25'
+          memory: 256M
+      labels:                                # QUESTION 17: Routage Reverse Proxy
+        - "traefik.enable=true"
+        - "traefik.http.routers.backend.rule=PathPrefix(`/api`)"
+        - "traefik.http.services.backend.loadbalancer.server.port=8080"
+
+  # --- QUESTIONS 13, 14, 15, 16, 17: FRONTEND ---
+  frontend:
+    image: localhost:5000/travelo-frontend:2.0
+    networks:
+      - travelo-net
+    deploy:
+      mode: replicated
+      replicas: 2                            # QUESTION 14: Haute disponibilité
+      restart_policy:
+        condition: on-failure
+      resources:
+        limits:
+          cpus: '0.50'
+          memory: 512M
+        reservations:
+          cpus: '0.25'
+          memory: 256M
+      labels:                                # QUESTION 17: Routage Reverse Proxy
+        - "traefik.enable=true"
+        - "traefik.http.routers.frontend.rule=PathPrefix(`/`)"
+        - "traefik.http.services.frontend.loadbalancer.server.port=80"
+
+# --- QUESTION 13.b: RÉSEAU COMMUN ---
+networks:
+  travelo-net:
+    driver: overlay                          # Driver spécifique pour Docker Swarm
+
+volumes:
+  mysql_data:
